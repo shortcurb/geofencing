@@ -52,9 +52,10 @@ Client IDs are text so Carter's identifier format is not assumed.
 
 Geometry is WGS84 / SRID 4326, using longitude before latitude. Polygon fences
 accept valid, nonempty Polygon or MultiPolygon geometries. Circle fences store
-a Point center and a finite positive `radius_meters`. Shape consistency and
+a Point center and a finite positive `radius_feet`. Shape consistency and
 coordinate ranges are checked in PostgreSQL, with a GiST index on geometry.
-Meter-based circle queries will need geographic distance calculations, not
+Distance-based circle queries in SQL will need geographic distance calculations
+(with `radius_feet * 0.3048` as meters), not
 planar distances on longitude/latitude coordinates.
 
 Every insert or update automatically records a complete definition in
@@ -93,7 +94,7 @@ GEOFENCE_CALCULATOR_SUBSCRIPTION=geofence-calculator-staging \
 | `GOOGLE_PROJECT_ID` | | Needed when topic/subscription names are bare IDs. |
 | `TELEMETRY_TOPIC` | `tuvok-telemetry` | |
 | `GEOFENCE_CALCULATOR_SUBSCRIPTION` | `geofence-calculator` | Created at startup, filtered to `attributes:has_coordinates`, 1-day retention. Use a different name per environment. |
-| `GEOFENCE_MARGIN_METERS` | `100` | Edge distances and near fences are reported within this margin. |
+| `GEOFENCE_MARGIN_FEET` | `300` | Edge distances and near fences are reported within this margin. |
 | `GEOFENCE_CATALOG_REFRESH_SECONDS` | `30` | How often to check for added, edited or retired fences. |
 | `GEOFENCE_CATALOG_STALE_SECONDS` | `300` | Health reports `catalog_stale` after refreshes fail this long. |
 | `GEOFENCE_REPORT_SECONDS` | `60` | Interval for publish-failure and invalid-message warnings. |
@@ -111,9 +112,16 @@ logged and skipped, and counted in `/health`, rather than blocking the rest.
 * **Inside** is decided in longitude/latitude, the same way PostGIS
   `ST_Intersects` decides it on the stored geometry: straight edges in
   longitude/latitude, holes are outside, and a point on an edge is inside.
-* **Distances** are meters, computed in a projection centred on each fence
-  (edges densified to about 1 km first, so long straight edges keep their
-  shape). Circles use the geodesic distance from their centre.
+* **Distances** are reported in feet, like Tuvok's other imperial units. They
+  are computed in meters in a projection centred on each fence (edges
+  densified to about 1 km first, so long straight edges keep their shape) and
+  converted. Circles use the geodesic distance from their centre and the
+  table's `radius_feet`.
+* **Measuring in SQL:** `::geography` treats every edge as a great-circle arc,
+  which on a 600 km edge along a parallel sits about 5.7 km from the line
+  the map draws. Run `ST_Segmentize` before casting, e.g.
+  `ST_Distance(ST_Segmentize(ST_Boundary(geom), 0.001)::geography, point::geography)`;
+  measured that way, PostGIS and the calculator agree to within 8 cm.
 * For speed, each fence also has an inner shape (shrunk by the margin) and an
   outer shape (grown by the margin). A point deep inside reports no distance; a
   point beyond the outer shape leaves the fence out; only points in the band
@@ -134,14 +142,14 @@ logged and skipped, and counted in `/health`, rather than blocking the rest.
   "source": {"device_id": "…", "observed_at": 1764850000000, "integration_id": "…", "integration_device_id": "…"},
   "coordinates": {"latitude": 39.7445, "longitude": -104.9890},
   "catalog_version": "3f1c…",
-  "margin_meters": 100.0,
+  "margin_feet": 300.0,
   "fences": [
     {"fence_id": "…", "name": "Lot A", "category": "client", "client_id": "123",
-     "revision": 4, "distance_to_edge_meters": 41.2}
+     "revision": 4, "distance_to_edge_feet": 135.2}
   ],
   "near_fences": [
     {"fence_id": "…", "name": "Lot B", "category": "client", "client_id": "123",
-     "revision": 2, "distance_meters": 12.7}
+     "revision": 2, "distance_feet": 41.7}
   ]
 }
 ```

@@ -6,10 +6,10 @@ including messages inside no fence: an empty `fences` list is how a consumer
 sees a vehicle leave its last fence.
 
 * `fences`: every fence containing the coordinates (edges count as inside).
-  `distance_to_edge_meters` is filled in only within `margin_meters` of the
+  `distance_to_edge_feet` is filled in only within `margin_feet` of the
   edge, otherwise null.
 * `near_fences`: fences the coordinates are outside of, but within
-  `margin_meters` of, with the distance to their edge. They exist only so a
+  `margin_feet` of, with the distance to their edge in feet. They exist only so a
   consumer can ignore GPS jitter at boundaries; "is the vehicle in fence X" is
   answered by `fences` alone.
 * `catalog_version` identifies the set of active fences and revisions used,
@@ -97,7 +97,7 @@ class FenceInside(BaseModel):
     category: str
     client_id: str | None
     revision: int
-    distance_to_edge_meters: float | None
+    distance_to_edge_feet: float | None
 
 
 class FenceNear(BaseModel):
@@ -108,7 +108,7 @@ class FenceNear(BaseModel):
     category: str
     client_id: str | None
     revision: int
-    distance_meters: float
+    distance_feet: float
 
 
 class GeofenceMembership(BaseModel):
@@ -127,7 +127,7 @@ class GeofenceMembership(BaseModel):
     source: TelemetrySource
     coordinates: Coordinates
     catalog_version: str
-    margin_meters: float
+    margin_feet: float
     fences: tuple[FenceInside, ...]
     near_fences: tuple[FenceNear, ...]
 
@@ -145,7 +145,7 @@ def membership_event(
     membership: Membership,
     *,
     catalog_version: str,
-    margin_meters: float,
+    margin_feet: float,
     published_at: int,
 ) -> tuple[bytes, dict[str, str]]:
     """Message data and attributes for one evaluated point."""
@@ -159,7 +159,7 @@ def membership_event(
         source=point.source,
         coordinates=Coordinates(latitude=point.latitude, longitude=point.longitude),
         catalog_version=catalog_version,
-        margin_meters=margin_meters,
+        margin_feet=margin_feet,
         fences=tuple(
             FenceInside(
                 fence_id=item.fence.fence_id,
@@ -167,7 +167,7 @@ def membership_event(
                 category=item.fence.category,
                 client_id=item.fence.client_id,
                 revision=item.fence.revision,
-                distance_to_edge_meters=item.distance_to_edge_meters,
+                distance_to_edge_feet=item.distance_to_edge_feet,
             )
             for item in membership.fences
         ),
@@ -178,7 +178,7 @@ def membership_event(
                 category=item.fence.category,
                 client_id=item.fence.client_id,
                 revision=item.fence.revision,
-                distance_meters=item.distance_meters,
+                distance_feet=item.distance_feet,
             )
             for item in membership.near_fences
         ),

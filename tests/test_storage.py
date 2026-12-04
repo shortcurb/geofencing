@@ -72,7 +72,7 @@ async def insert_polygon(pool, **overrides):
     } | overrides
     return await pool.fetchval(
         """INSERT INTO geofences
-               (name, category, client_id, shape_type, geom, radius_meters)
+               (name, category, client_id, shape_type, geom, radius_feet)
            VALUES ($1, $2, $3, $4, ST_GeomFromText($5, 4326), $6)
            RETURNING id""",
         values["name"], values["category"], values["client_id"],
@@ -94,7 +94,7 @@ def test_catalog_supports_both_shapes_and_filters_retired_fences(database):
         assert rows[circle_id]["geometry"] == {
             "type": "Point", "coordinates": [-84, 33]
         }
-        assert rows[circle_id]["radius_meters"] == 200
+        assert rows[circle_id]["radius_feet"] == 200
         await pool.execute("UPDATE geofences SET active=FALSE WHERE id=$1", polygon_id)
         assert [row["id"] for row in await repository.list_active()] == [circle_id]
         assert not (await repository.get(polygon_id))["active"]

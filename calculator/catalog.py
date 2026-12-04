@@ -6,7 +6,8 @@ Each fence keeps two representations, built once per catalog load:
   inside is decided here, so answers match `ST_Intersects` on the table: edges
   are straight lines in longitude/latitude and a point on the edge is inside.
 * **Meters**, in an azimuthal equidistant projection centred on the fence.
-  Distances to the edge and the inner/outer margin shapes are computed here.
+  Distances to the edge and the inner/outer margin shapes are computed here,
+  then reported in feet (Tuvok publishes imperial units).
   Edges are densified first so long straight edges (state lines) keep their
   shape when projected.
 
@@ -15,7 +16,7 @@ the margin and the fence grown by the margin. Deep inside reports no distance;
 farther outside leaves the fence out entirely. Fences narrower than twice the
 margin shrink to nothing, which makes every inside point "near the edge".
 
-Circles are a centre and a radius in meters; distance from the centre in their
+Circles are a centre and a radius in feet; distance from the centre in their
 own projection is the geodesic distance, so no polygon approximation is used.
 """
 
@@ -36,7 +37,8 @@ from shapely.geometry.base import BaseGeometry
 
 log = logging.getLogger(__name__)
 
-DEFAULT_MARGIN_METERS = 100.0
+DEFAULT_MARGIN_FEET = 300.0
+FEET_PER_METER = 1 / 0.3048
 # Longest edge, in degrees, kept straight when projecting (about 1 km).
 DENSIFY_DEGREES = 0.01
 # Meters per degree of latitude, rounded down so search boxes err large.
@@ -58,15 +60,15 @@ class FenceInfo:
 @dataclass(frozen=True)
 class Inside:
     fence: FenceInfo
-    # Meters to the nearest edge; None when deeper than the margin.
-    distance_to_edge_meters: float | None
+    # Feet to the nearest edge; None when deeper than the margin.
+    distance_to_edge_feet: float | None
 
 
 @dataclass(frozen=True)
 class Near:
     fence: FenceInfo
-    # Meters outside the nearest edge, within the margin.
-    distance_meters: float
+    # Feet outside the nearest edge, within the margin.
+    distance_feet: float
 
 
 @dataclass(frozen=True)
@@ -118,7 +120,7 @@ class _PolygonFence:
 
     def _distance(self, x: float, y: float) -> float:
         return round(
-            float(shapely.distance(self.boundary, shapely.Point(x, y))),
+            float(shapely.distance(self.boundary, shapely.Point(x, y))) * FEET_PER_METER,
             DISTANCE_DECIMALS,
         )
 
@@ -128,15 +130,16 @@ class _CircleFence:
         self,
         info: FenceInfo,
         geometry: BaseGeometry,
-        radius_meters: float,
+        radius_feet: float,
         margin: float,
     ):
         if geometry.geom_type != "Point" or geometry.is_empty:
             raise ValueError(f"circle fence has {geometry.geom_type} centre")
-        if not (math.isfinite(radius_meters) and radius_meters > 0):
-            raise ValueError(f"circle fence radius {radius_meters!r} is not positive")
+        if not (math.isfinite(radius_feet) and radius_feet > 0):
+            raise ValueError(f"circle fence radius {radius_feet!r} is not positive")
         self.info = info
-        self.radius = float(radius_meters)
+        # Meters, like the projection.
+        self.radius = float(radius_feet) / FEET_PER_METER
         self.margin = margin
         lon, lat = geometry.x, geometry.y
         self._to_meters = Transformer.from_crs(
@@ -148,7 +151,9 @@ class _CircleFence:
     def evaluate(self, longitude: float, latitude: float) -> Inside | Near | None:
         x, y = self._to_meters.transform(longitude, latitude)
         from_centre = math.hypot(x, y)
-        to_edge = round(abs(self.radius - from_centre), DISTANCE_DECIMALS)
+        to_edge = round(
+            abs(self.radius - from_centre) * FEET_PER_METER, DISTANCE_DECIMALS
+        )
         if from_centre <= self.radius:
             if self.radius - from_centre > self.margin:
                 return Inside(self.info, None)
@@ -187,12 +192,12 @@ class FenceIndex:
         fences: Iterable[_PolygonFence | _CircleFence],
         *,
         version: str,
-        margin_meters: float,
+        margin_feet: float,
         skipped: int = 0,
     ) -> None:
         self.fences = tuple(fences)
         self.version = version
-        self.margin_meters = margin_meters
+        self.margin_feet = margin_feet
         self.skipped = skipped
         self._tree = shapely.STRtree([fence.search_box for fence in self.fences])
 
@@ -209,7 +214,7 @@ class FenceIndex:
             elif isinstance(result, Near):
                 near.append(result)
         inside.sort(key=lambda item: str(item.fence.fence_id))
-        near.sort(key=lambda item: (item.distance_meters, str(item.fence.fence_id)))
+        near.sort(key=lambda item: (item.distance_feet, str(item.fence.fence_id)))
         return Membership(tuple(inside), tuple(near))
 
 
@@ -217,15 +222,16 @@ def build_index(
     rows: Iterable[Mapping[str, Any]],
     *,
     version: str,
-    margin_meters: float = DEFAULT_MARGIN_METERS,
+    margin_feet: float = DEFAULT_MARGIN_FEET,
 ) -> FenceIndex:
     """Index catalog rows (as `GeofenceRepository` selects them).
 
     A fence that cannot be built is logged and left out rather than stopping
     every other fence from being evaluated.
     """
-    if not (math.isfinite(margin_meters) and margin_meters > 0):
-        raise ValueError("margin_meters must be a positive number")
+    if not (math.isfinite(margin_feet) and margin_feet > 0):
+        raise ValueError("margin_feet must be a positive number")
+    margin_meters = margin_feet / FEET_PER_METER
     fences: list[_PolygonFence | _CircleFence] = []
     skipped = 0
     for row in rows:
@@ -235,7 +241,7 @@ def build_index(
             skipped += 1
             log.error("Skipping geofence %s: %s", row.get("id"), error)
     return FenceIndex(
-        fences, version=version, margin_meters=margin_meters, skipped=skipped
+        fences, version=version, margin_feet=margin_feet, skipped=skipped
     )
 
 
@@ -251,7 +257,7 @@ def _build_fence(
     )
     geometry = shape(row["geometry"])
     if row["shape_type"] == "circle":
-        return _CircleFence(info, geometry, float(row["radius_meters"]), margin)
+        return _CircleFence(info, geometry, float(row["radius_feet"]), margin)
     if row["shape_type"] == "polygon":
         return _PolygonFence(info, geometry, margin)
     raise ValueError(f"unknown shape_type {row['shape_type']!r}")

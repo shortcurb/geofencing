@@ -6,7 +6,7 @@ import asyncpg
 
 SELECT_FENCES = """
 SELECT id, name, description, category, client_id, shape_type,
-       ST_AsGeoJSON(geom, 17)::jsonb AS geometry, radius_meters,
+       ST_AsGeoJSON(geom, 17)::jsonb AS geometry, radius_feet,
        active, revision, created_at, updated_at, created_by, updated_by
 FROM geofences
 """

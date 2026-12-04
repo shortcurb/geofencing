@@ -60,11 +60,11 @@ class CatalogStore:
         self,
         pool: asyncpg.Pool,
         *,
-        margin_meters: float,
+        margin_feet: float,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.pool = pool
-        self.margin_meters = margin_meters
+        self.margin_feet = margin_feet
         self.clock = clock
         self.index: FenceIndex | None = None
         self.loaded_at: float | None = None
@@ -85,7 +85,7 @@ class CatalogStore:
             build_index,
             [dict(row) for row in rows],
             version=version,
-            margin_meters=self.margin_meters,
+            margin_feet=self.margin_feet,
         )
         self.index = index
         self.loaded_at = self.clock()
@@ -196,7 +196,7 @@ class GeofenceCalculator:
             point,
             membership,
             catalog_version=index.version,
-            margin_meters=index.margin_meters,
+            margin_feet=index.margin_feet,
             published_at=self.published_at_factory(),
         )
         future = self.publish(data, attributes)

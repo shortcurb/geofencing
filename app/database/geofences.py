@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS geofences (
     client_id TEXT,
     shape_type TEXT NOT NULL CHECK (shape_type IN ('polygon', 'circle')),
     geom geometry(Geometry, 4326) NOT NULL,
-    radius_meters DOUBLE PRECISION,
+    radius_feet DOUBLE PRECISION,
     active BOOLEAN NOT NULL DEFAULT TRUE,
     revision BIGINT NOT NULL DEFAULT 1 CHECK (revision > 0),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -21,12 +21,12 @@ CREATE TABLE IF NOT EXISTS geofences (
     CONSTRAINT geofences_shape CHECK (
         (shape_type = 'polygon'
             AND GeometryType(geom) IN ('POLYGON', 'MULTIPOLYGON')
-            AND radius_meters IS NULL)
+            AND radius_feet IS NULL)
         OR (shape_type = 'circle'
             AND GeometryType(geom) = 'POINT'
-            AND radius_meters IS NOT NULL
-            AND radius_meters > 0
-            AND radius_meters < 'Infinity'::DOUBLE PRECISION)
+            AND radius_feet IS NOT NULL
+            AND radius_feet > 0
+            AND radius_feet < 'Infinity'::DOUBLE PRECISION)
     ),
     CONSTRAINT geofences_valid_geometry CHECK (
         NOT ST_IsEmpty(geom) AND ST_IsValid(geom)
@@ -36,6 +36,21 @@ CREATE TABLE IF NOT EXISTS geofences (
         AND ST_YMin(Box3D(geom)) >= -90 AND ST_YMax(Box3D(geom)) <= 90
     )
 );
+
+-- 2026-12-04: circle radii are feet, like Tuvok's other imperial units.
+-- Renaming keeps the shape constraint, which follows the column.
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'geofences'
+          AND column_name = 'radius_meters'
+    ) THEN
+        ALTER TABLE geofences RENAME COLUMN radius_meters TO radius_feet;
+    END IF;
+END
+$$;
 
 CREATE INDEX IF NOT EXISTS geofences_geom_idx ON geofences USING GIST (geom);
 CREATE INDEX IF NOT EXISTS geofences_category_client_idx

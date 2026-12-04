@@ -23,6 +23,8 @@ from calculator.service import (
 from calculator.subscription import ensure_subscription
 
 GEOD = Geod(ellps="WGS84")
+# Test geometry is laid out in meters; the calculator reports feet.
+FT = 1 / 0.3048
 
 # A "C"-shaped lot with a square hole in its lower arm (longitude first).
 C_LOT = {
@@ -56,7 +58,7 @@ def fence_row(geometry, *, shape_type="polygon", radius=None, name="fence", **ex
         "client_id": "123",
         "shape_type": shape_type,
         "geometry": geometry,
-        "radius_meters": radius,
+        "radius_feet": radius,
         "revision": 1,
     }
     row.update(extra)
@@ -81,19 +83,19 @@ def lot_index():
 def test_point_deep_inside_reports_membership_without_distance(lot_index):
     membership = evaluate(lot_index, -104.9835, 39.7415)
     assert [item.fence.name for item in membership.fences] == ["Lot A"]
-    assert membership.fences[0].distance_to_edge_meters is None
+    assert membership.fences[0].distance_to_edge_feet is None
     assert membership.near_fences == ()
 
 
 def test_point_near_inside_edge_reports_distance(lot_index):
     lon, lat = offset(-104.9850, 39.7400, 0, 40)
     (inside,) = evaluate(lot_index, lon, lat).fences
-    assert inside.distance_to_edge_meters == pytest.approx(40, abs=0.2)
+    assert inside.distance_to_edge_feet == pytest.approx(40 * FT, abs=0.2 * FT)
 
 
-def test_point_on_edge_is_inside_at_zero_meters(lot_index):
+def test_point_on_edge_is_inside_at_zero_feet(lot_index):
     (inside,) = evaluate(lot_index, -104.9850, 39.7400).fences
-    assert inside.distance_to_edge_meters == pytest.approx(0, abs=0.1)
+    assert inside.distance_to_edge_feet == pytest.approx(0 * FT, abs=0.1 * FT)
 
 
 def test_point_just_outside_is_near_with_distance(lot_index):
@@ -102,15 +104,15 @@ def test_point_just_outside_is_near_with_distance(lot_index):
     assert membership.fences == ()
     (near,) = membership.near_fences
     assert near.fence.name == "Lot A"
-    assert near.distance_meters == pytest.approx(50, abs=0.2)
+    assert near.distance_feet == pytest.approx(50 * FT, abs=0.2 * FT)
 
 
 def test_hole_is_outside_and_measured_to_the_hole_edge(lot_index):
     membership = evaluate(lot_index, -104.9885, 39.7415)
     assert membership.fences == ()
     (near,) = membership.near_fences
-    # The hole is about 85 x 111 m; its centre is ~43 m from the east/west edges.
-    assert 35 < near.distance_meters < 50
+    # The hole is about 85 x 111 m; its centre is ~43 m (140 ft) from its east/west edges.
+    assert 35 * FT < near.distance_feet < 50 * FT
 
 
 def test_concave_notch_and_far_points_are_absent(lot_index):
@@ -126,18 +128,18 @@ def test_long_straight_edges_measure_correctly_far_from_the_fence_centre():
     for border_lat, azimuth in ((37.0, 0), (41.0, 180)):
         lon, lat = offset(-105.55, border_lat, azimuth, 50)
         (inside,) = evaluate(index, lon, lat).fences
-        assert inside.distance_to_edge_meters == pytest.approx(50, abs=0.5)
+        assert inside.distance_to_edge_feet == pytest.approx(50 * FT, abs=0.5 * FT)
     lon, lat = offset(-108.9, 37.0, 180, 30)
     (near,) = evaluate(index, lon, lat).near_fences
-    assert near.distance_meters == pytest.approx(30, abs=0.5)
+    assert near.distance_feet == pytest.approx(30 * FT, abs=0.5 * FT)
     (inside,) = evaluate(index, -105.5, 39.0).fences
-    assert inside.distance_to_edge_meters is None
+    assert inside.distance_to_edge_feet is None
 
 
 def test_circle_uses_geodesic_distance_from_its_centre():
     centre = (-104.99, 39.74)
     index = build_index(
-        [fence_row({"type": "Point", "coordinates": list(centre)}, shape_type="circle", radius=200.0)],
+        [fence_row({"type": "Point", "coordinates": list(centre)}, shape_type="circle", radius=200.0 * FT)],
         version="v",
     )
     cases = {50: ("inside", None), 150: ("inside", 50), 199: ("inside", 1), 250: ("near", 50)}
@@ -147,27 +149,27 @@ def test_circle_uses_geodesic_distance_from_its_centre():
         if kind == "inside":
             (item,) = membership.fences
             if expected is None:
-                assert item.distance_to_edge_meters is None
+                assert item.distance_to_edge_feet is None
             else:
-                assert item.distance_to_edge_meters == pytest.approx(expected, abs=0.2)
+                assert item.distance_to_edge_feet == pytest.approx(expected * FT, abs=0.2 * FT)
         else:
             assert membership.fences == ()
             (item,) = membership.near_fences
-            assert item.distance_meters == pytest.approx(expected, abs=0.2)
+            assert item.distance_feet == pytest.approx(expected * FT, abs=0.2 * FT)
     lon, lat = offset(*centre, 37, 350)
     membership = evaluate(index, lon, lat)
     assert membership.fences == () and membership.near_fences == ()
 
 
 def test_narrow_fence_reports_edge_distance_everywhere_inside():
-    # About 85 m wide: shrinking by 100 m leaves nothing.
+    # About 85 m (280 ft) wide: shrinking by the 300 ft margin on each side leaves nothing.
     strip = {
         "type": "Polygon",
         "coordinates": [[[-105.0, 39.7], [-104.999, 39.7], [-104.999, 39.71], [-105.0, 39.71], [-105.0, 39.7]]],
     }
     index = build_index([fence_row(strip)], version="v")
     (inside,) = evaluate(index, -104.9995, 39.705).fences
-    assert inside.distance_to_edge_meters == pytest.approx(42.8, abs=1)
+    assert inside.distance_to_edge_feet == pytest.approx(42.8 * FT, abs=1 * FT)
 
 
 def test_multipolygon_and_overlapping_fences():
@@ -255,7 +257,7 @@ def test_membership_event_shape_and_attributes(lot_index):
         point,
         lot_index.evaluate(point.latitude, point.longitude),
         catalog_version="v1",
-        margin_meters=100.0,
+        margin_feet=300.0,
         published_at=1_764_850_000_500,
     )
     event = json.loads(data)
@@ -264,10 +266,10 @@ def test_membership_event_shape_and_attributes(lot_index):
     assert event["observed_at"] == 1_764_850_000_000
     assert event["coordinates"] == {"latitude": 39.7415, "longitude": -104.9835}
     assert event["catalog_version"] == "v1"
-    assert event["margin_meters"] == 100.0
+    assert event["margin_feet"] == 300.0
     (fence,) = event["fences"]
     assert fence["name"] == "Lot A" and fence["client_id"] == "123"
-    assert fence["distance_to_edge_meters"] is None
+    assert fence["distance_to_edge_feet"] is None
     assert event["near_fences"] == []
     assert attributes == {
         "event_type": EVENT_TYPE,
@@ -282,7 +284,7 @@ def test_membership_event_shape_and_attributes(lot_index):
         point,
         lot_index.evaluate(lat, lon),
         catalog_version="v1",
-        margin_meters=100.0,
+        margin_feet=300.0,
         published_at=1,
     )
     assert json.loads(empty_data)["fences"] == []
@@ -407,7 +409,7 @@ def test_report_warns_then_errors_on_publish_failures(lot_index, caplog):
 
 def test_catalog_refresh_reloads_only_when_version_changes():
     async def scenario():
-        store = CatalogStore(MagicMock(), margin_meters=100.0, clock=lambda: 10.0)
+        store = CatalogStore(MagicMock(), margin_feet=300.0, clock=lambda: 10.0)
         versions = iter(["v1", "v1", "v2"])
         loads = []
 
@@ -434,7 +436,7 @@ def test_catalog_refresh_reloads_only_when_version_changes():
 def test_catalog_refresh_failure_keeps_the_last_index_and_goes_stale(caplog):
     async def scenario():
         now = [100.0]
-        store = CatalogStore(MagicMock(), margin_meters=100.0, clock=lambda: now[0])
+        store = CatalogStore(MagicMock(), margin_feet=300.0, clock=lambda: now[0])
         store.index = build_index([], version="v1")
 
         async def broken():
@@ -497,7 +499,7 @@ def test_catalog_load_reads_version_and_rows_in_one_snapshot():
 
         pool = MagicMock()
         pool.acquire = lambda: Acquire()
-        store = CatalogStore(pool, margin_meters=100.0, clock=lambda: 1.0)
+        store = CatalogStore(pool, margin_feet=300.0, clock=lambda: 1.0)
         index = await store.load()
         assert calls == [{"isolation": "repeatable_read", "readonly": True}]
         assert index.version == "abc" and len(index) == 1
@@ -514,3 +516,13 @@ def test_ensure_subscription_names_the_calculator_setting_on_filter_mismatch():
     subscriber.get_subscription.return_value = MagicMock(topic="projects/p/topics/t", filter="other")
     with pytest.raises(RuntimeError, match="GEOFENCE_CALCULATOR_SUBSCRIPTION"):
         ensure_subscription(subscriber, "projects/p/subscriptions/s", "projects/p/topics/t", "attributes:has_coordinates")
+
+
+def test_margin_is_set_in_feet():
+    # 120 m outside: beyond the default 300 ft margin, within a 500 ft one.
+    lon, lat = offset(-104.9850, 39.7400, 180, 120)
+    assert evaluate(build_index([fence_row(C_LOT)], version="v"), lon, lat).near_fences == ()
+    wide = build_index([fence_row(C_LOT)], version="v", margin_feet=500)
+    (near,) = evaluate(wide, lon, lat).near_fences
+    assert near.distance_feet == pytest.approx(120 * FT, abs=0.5)
+    assert wide.margin_feet == 500

@@ -21,7 +21,7 @@ from fastapi import FastAPI, Response, status
 from google.cloud import pubsub_v1
 from tuvok_shared.database.database import Database
 
-from calculator.catalog import DEFAULT_MARGIN_METERS
+from calculator.catalog import DEFAULT_MARGIN_FEET
 from calculator.service import (
     CalculatorListener,
     CatalogStore,
@@ -46,10 +46,10 @@ TUVOK_GEOFENCE_TOPIC = os.getenv("TUVOK_GEOFENCE_TOPIC", "").strip()
 GEOFENCE_CALCULATOR_SUBSCRIPTION = os.getenv(
     "GEOFENCE_CALCULATOR_SUBSCRIPTION", "geofence-calculator"
 ).strip()
-# Fences within this many meters outside, and edge distances within this many
-# meters inside, are reported (for boundary jitter handling downstream).
-GEOFENCE_MARGIN_METERS = float(
-    os.getenv("GEOFENCE_MARGIN_METERS", str(DEFAULT_MARGIN_METERS))
+# Fences within this many feet outside, and edge distances within this many
+# feet inside, are reported (for boundary jitter handling downstream).
+GEOFENCE_MARGIN_FEET = float(
+    os.getenv("GEOFENCE_MARGIN_FEET", str(DEFAULT_MARGIN_FEET))
 )
 # How often to check the active catalog for added, edited or retired fences.
 GEOFENCE_CATALOG_REFRESH_SECONDS = float(
@@ -69,8 +69,8 @@ def _require_settings() -> None:
         raise RuntimeError("TUVOK_GEOFENCE_TOPIC is required")
     if not GEOFENCE_CALCULATOR_SUBSCRIPTION:
         raise RuntimeError("GEOFENCE_CALCULATOR_SUBSCRIPTION must not be empty")
-    if not GEOFENCE_MARGIN_METERS > 0:
-        raise RuntimeError("GEOFENCE_MARGIN_METERS must be positive")
+    if not GEOFENCE_MARGIN_FEET > 0:
+        raise RuntimeError("GEOFENCE_MARGIN_FEET must be positive")
 
 
 @asynccontextmanager
@@ -83,12 +83,12 @@ async def lifespan(app: FastAPI):
     output_topic = resource_path(GOOGLE_PROJECT_ID, "topics", TUVOK_GEOFENCE_TOPIC)
     log.info(
         "Geofence calculator: subscription %r on topic %r filtered by %r, "
-        "membership events to %r, margin %.0f m, catalog refresh every %.0f s",
+        "membership events to %r, margin %.0f ft, catalog refresh every %.0f s",
         subscription,
         topic,
         FILTER,
         output_topic,
-        GEOFENCE_MARGIN_METERS,
+        GEOFENCE_MARGIN_FEET,
         GEOFENCE_CATALOG_REFRESH_SECONDS,
     )
 
@@ -105,7 +105,7 @@ async def lifespan(app: FastAPI):
         await database.connect()
         if database.pool is None:
             raise RuntimeError("PostgreSQL pool creation failed")
-        catalog = CatalogStore(database.pool, margin_meters=GEOFENCE_MARGIN_METERS)
+        catalog = CatalogStore(database.pool, margin_feet=GEOFENCE_MARGIN_FEET)
         # Starting without fences would publish wrong memberships; fail instead.
         await catalog.load()
         calculator = GeofenceCalculator(catalog, publish)
@@ -168,7 +168,7 @@ async def health(response: Response) -> dict[str, object]:
         "status": state,
         "listener_running": listener.running,
         "output_topic": TUVOK_GEOFENCE_TOPIC,
-        "margin_meters": GEOFENCE_MARGIN_METERS,
+        "margin_feet": GEOFENCE_MARGIN_FEET,
         "catalog": details,
         "counts": calculator.counts(),
     }
