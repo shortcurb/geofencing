@@ -1,0 +1,86 @@
+x-geofencing-build: &geofencing-build
+  context: .
+  dockerfile: Dockerfile
+  additional_contexts:
+    tuvok-shared: ../tuvok-shared
+
+services:
+  geofencing:
+    build: *geofencing-build
+    container_name: geofencing
+    hostname: geofencing
+    restart: unless-stopped
+    init: true
+    env_file:
+      - ${GEOFENCING_ENV_FILE:-.env.production}
+    environment:
+      DB_HOST: telematics-proxy
+      DB_PORT: "5432"
+      DB_NAME: geofencing
+    networks:
+      - docker_yamls_default
+    ports:
+      - "10.9.0.19:10006:10006"
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:10006/ready', timeout=5)"
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
+
+  # Evaluates every tuvok-telemetry coordinate against the active fences and
+  # publishes membership events to TUVOK_GEOFENCE_TOPIC. Reads the catalog
+  # only; its subscription (GEOFENCE_CALCULATOR_SUBSCRIPTION, default
+  # geofence-calculator) is created on TELEMETRY_TOPIC filtered to
+  # attributes:has_coordinates.
+  geofence-calculator:
+    build: *geofencing-build
+    container_name: geofence-calculator
+    hostname: geofence-calculator
+    restart: unless-stopped
+    init: true
+    command:
+      - uv
+      - run
+      - --no-sync
+      - uvicorn
+      - calculator.main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "10007"
+    env_file:
+      - ${GEOFENCING_ENV_FILE:-.env.production}
+    environment:
+      DB_HOST: telematics-proxy
+      DB_PORT: "5432"
+      DB_NAME: geofencing
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/gcp-credentials.json
+    volumes:
+      - ${GEOFENCING_GCP_CREDENTIALS_FILE:-/home/durin/voyager_utils/application_default_credentials.json}:/run/secrets/gcp-credentials.json:ro
+    networks:
+      - docker_yamls_default
+    ports:
+      - "10.9.0.19:10007:10007"
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:10007/health', timeout=5)"
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      retries: 3
+
+networks:
+  docker_yamls_default:
+    external: true

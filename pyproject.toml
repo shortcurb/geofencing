@@ -1,0 +1,28 @@
+[project]
+name = "geofencing"
+version = "0.1.0"
+description = "Shared fence definitions and geofencing for Tuvok"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "asyncpg>=0.30.0",
+    "fastapi>=0.115.0",
+    "google-cloud-pubsub>=2.23",
+    "pyproj>=3.6",
+    "shapely>=2.0",
+    "tuvok-shared",
+    "uvicorn[standard]>=0.34.0",
+]
+
+[tool.uv.sources]
+tuvok-shared = { path = "../tuvok-shared", editable = true }
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28.0",
+    "pytest>=8.3.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
