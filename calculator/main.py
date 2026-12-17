@@ -19,10 +19,13 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Response, status
 from google.cloud import pubsub_v1
+from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, generate_latest
 from tuvok_shared.database.database import Database
 
 from calculator.catalog import DEFAULT_MARGIN_FEET
+from calculator.metrics import CalculatorCollector
 from calculator.service import (
+    OUTCOMES,
     CalculatorListener,
     CatalogStore,
     GeofenceCalculator,
@@ -148,6 +151,21 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Geofence Calculator", version="0.1.0", lifespan=lifespan)
+
+
+def _metrics_state():
+    calculator = getattr(app.state, "calculator", None)
+    if calculator is None:
+        return None
+    return calculator.counts(), calculator.catalog.health()
+
+
+REGISTRY.register(CalculatorCollector(_metrics_state, OUTCOMES))
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics() -> Response:
+    return Response(generate_latest(REGISTRY), media_type=CONTENT_TYPE_LATEST)
 
 
 @app.get("/health", tags=["System"], summary="Health check")

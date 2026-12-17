@@ -8,6 +8,7 @@ dependencies = [
     "asyncpg>=0.30.0",
     "fastapi>=0.115.0",
     "google-cloud-pubsub>=2.23",
+    "prometheus-client>=0.21",
     "pyproj>=3.6",
     "shapely>=2.0",
     "tuvok-shared",
