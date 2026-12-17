@@ -33,6 +33,7 @@ from google.cloud.pubsub_v1.subscriber.scheduler import ThreadScheduler
 from app.repositories.geofences import SELECT_FENCES
 from calculator.catalog import FenceIndex, build_index
 from calculator.events import membership_event, parse_point, unix_time_milliseconds
+from calculator.metrics import DELAY_SECONDS, EVALUATION_SECONDS
 
 log = logging.getLogger(__name__)
 
@@ -43,6 +44,7 @@ IN_FENCES = "in_fences"
 PUBLISHED = "published"
 PUBLISH_FAILED = "publish_failed"
 ERRORS = "errors"
+OUTCOMES = (RECEIVED, INVALID, EVALUATED, IN_FENCES, PUBLISHED, PUBLISH_FAILED, ERRORS)
 
 CATALOG_VERSION_SQL = """
 SELECT md5(coalesce(
@@ -172,7 +174,8 @@ class GeofenceCalculator:
     def handle_message(self, message: Any) -> None:
         self._count(RECEIVED)
         try:
-            self._handle(message)
+            with EVALUATION_SECONDS.time():
+                self._handle(message)
         except Exception:
             # Unexpected: retrying is the safe default.
             self._count(ERRORS)
@@ -200,9 +203,9 @@ class GeofenceCalculator:
             published_at=self.published_at_factory(),
         )
         future = self.publish(data, attributes)
-        future.add_done_callback(lambda done: self._published(message, done))
+        future.add_done_callback(lambda done: self._published(message, point.observed_at, done))
 
-    def _published(self, message: Any, future: Future) -> None:
+    def _published(self, message: Any, observed_at: int, future: Future) -> None:
         try:
             future.result()
         except Exception as error:
@@ -212,6 +215,8 @@ class GeofenceCalculator:
             return
         self._count(PUBLISHED)
         message.ack()
+        # A device clock running ahead would make this negative.
+        DELAY_SECONDS.observe(max(0, self.published_at_factory() - observed_at) / 1000)
 
     def counts(self) -> dict[str, int]:
         with self._lock:

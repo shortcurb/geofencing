@@ -187,6 +187,17 @@ a WARNING.
 the catalog version, fence and skipped-fence counts, load times, the last
 refresh error and message counts.
 
+`GET /metrics` serves Prometheus metrics for the dashboards in the
+`tuvok-monitoring` repository. It needs no token, so don't route it publicly.
+
+| Metric | Meaning |
+| --- | --- |
+| `geofence_calculator_messages_total{outcome}` | The `/health` message counts |
+| `geofence_calculator_evaluation_seconds` | Time to handle one message. One thread does this, so it limits messages per second |
+| `geofence_calculator_delay_seconds` | From `observed_at` to the membership event being published |
+| `geofence_calculator_fences{state}` | Fences in use (`active`) and not enforced because they could not be built (`skipped`) |
+| `geofence_calculator_catalog_checked_timestamp_seconds` | Last successful check for fence changes |
+
 Fence edits reach a vehicle on its next reported coordinates. A vehicle that
 reports rarely keeps its old membership until then.
 
