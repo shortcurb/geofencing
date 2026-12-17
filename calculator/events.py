@@ -14,6 +14,8 @@ sees a vehicle leave its last fence.
   answered by `fences` alone.
 * `catalog_version` identifies the set of active fences and revisions used,
   so a consumer can tell a vehicle moving from a fence being edited or retired.
+* `observed_at` is when the coordinates were observed. Version 2 telemetry
+  carries no devices, so neither does the event (version 1 had `source`).
 
 `event_id` is derived from the telemetry event and catalog version, so a
 redelivered telemetry message evaluated against the same catalog produces the
@@ -31,8 +33,8 @@ from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from tuvok_shared.models.telemetry import TelemetrySource, VehicleTelemetry
+from pydantic import BaseModel, ConfigDict, Field
+from tuvok_shared.models.telemetry import parse_vehicle_telemetry
 
 from calculator.catalog import Membership
 
@@ -50,18 +52,23 @@ class Point:
     telemetry_event_id: UUID
     vehicle_id: UUID
     vin: str
-    source: TelemetrySource
+    observed_at: int
 
 
 def parse_point(data: bytes, attributes: Mapping[str, str] | None = None) -> Point | None:
-    """The coordinates of a telemetry message, or None if it has no valid pair."""
+    """The coordinates of a telemetry message, or None if it has no valid pair.
+
+    Reads version 2 telemetry, and version 1 as version 2.
+    """
     try:
-        telemetry = VehicleTelemetry.model_validate_json(data)
-    except ValidationError:
+        telemetry = parse_vehicle_telemetry(data)
+    except ValueError:  # includes ValidationError
         return None
-    coordinates = telemetry.fields.get("coordinates")
-    source = telemetry.sources.get("coordinates")
-    if not isinstance(coordinates, dict) or source is None:
+    field = telemetry.fields.get("coordinates")
+    if field is None:
+        return None
+    coordinates = field.value
+    if not isinstance(coordinates, dict):
         return None
     latitude = coordinates.get("latitude")
     longitude = coordinates.get("longitude")
@@ -78,7 +85,7 @@ def parse_point(data: bytes, attributes: Mapping[str, str] | None = None) -> Poi
         telemetry_event_id=telemetry.event_id,
         vehicle_id=telemetry.vehicle_id,
         vin=telemetry.vin,
-        source=source,
+        observed_at=field.observed_at,
     )
 
 
@@ -116,7 +123,7 @@ class GeofenceMembership(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    version: Literal[1] = 1
+    version: Literal[2] = 2
     event_id: UUID
     # The tuvok-telemetry event that carried these coordinates.
     telemetry_event_id: UUID
@@ -124,7 +131,6 @@ class GeofenceMembership(BaseModel):
     vin: str = Field(min_length=1)
     observed_at: int = Field(ge=0)
     published_at: int = Field(ge=0)
-    source: TelemetrySource
     coordinates: Coordinates
     catalog_version: str
     margin_feet: float
@@ -154,9 +160,8 @@ def membership_event(
         telemetry_event_id=point.telemetry_event_id,
         vehicle_id=point.vehicle_id,
         vin=point.vin,
-        observed_at=point.source.observed_at,
+        observed_at=point.observed_at,
         published_at=published_at,
-        source=point.source,
         coordinates=Coordinates(latitude=point.latitude, longitude=point.longitude),
         catalog_version=catalog_version,
         margin_feet=margin_feet,

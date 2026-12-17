@@ -205,12 +205,34 @@ def test_empty_catalog_evaluates_to_nothing():
 # --- events -----------------------------------------------------------------
 
 
-def telemetry(fields=None, sources=None, **overrides):
-    device = str(uuid.uuid4())
+OBSERVED_AT = 1_764_850_000_000
+
+
+def telemetry(fields=None, **overrides):
+    """A version 2 tuvok-telemetry message; `fields` holds bare values."""
+    fields = {"coordinates": {"latitude": 39.7415, "longitude": -104.9835}} if fields is None else fields
+    body = {
+        "version": 2,
+        "event_id": str(uuid.uuid4()),
+        "mode": "delta",
+        "vehicle_id": str(uuid.uuid4()),
+        "vin": "1FTTEST",
+        "published_at": 1_764_850_000_100,
+        "fields": {
+            name: {"value": value, "error": None, "algorithm": "passthrough@1", "observed_at": OBSERVED_AT}
+            for name, value in fields.items()
+        },
+    }
+    body.update(overrides)
+    return json.dumps(body).encode()
+
+
+def telemetry_v1(fields=None):
+    """The same message in version 1, still accepted during the rollout."""
     fields = {"coordinates": {"latitude": 39.7415, "longitude": -104.9835}} if fields is None else fields
     source = {
-        "device_id": device,
-        "observed_at": 1_764_850_000_000,
+        "device_id": str(uuid.uuid4()),
+        "observed_at": OBSERVED_AT,
         "integration_id": str(uuid.uuid4()),
         "integration_device_id": "imei-1",
     }
@@ -222,17 +244,23 @@ def telemetry(fields=None, sources=None, **overrides):
         "vin": "1FTTEST",
         "published_at": 1_764_850_000_100,
         "fields": fields,
-        "sources": {name: source for name in fields} if sources is None else sources,
+        "sources": {name: source for name in fields},
     }
-    body.update(overrides)
     return json.dumps(body).encode()
 
 
-def test_parse_point_reads_coordinates_and_context():
-    point = parse_point(telemetry())
+@pytest.mark.parametrize("make", [telemetry, telemetry_v1], ids=["v2", "v1"])
+def test_parse_point_reads_coordinates_and_context(make):
+    point = parse_point(make())
     assert (point.latitude, point.longitude) == (39.7415, -104.9835)
     assert point.vin == "1FTTEST"
-    assert point.source.observed_at == 1_764_850_000_000
+    assert point.observed_at == OBSERVED_AT
+
+
+def test_parse_point_uses_the_coordinates_observation_time():
+    data = json.loads(telemetry(fields={"coordinates": {"latitude": 39.7415, "longitude": -104.9835}, "speed": 10}))
+    data["fields"]["speed"]["observed_at"] = OBSERVED_AT + 5_000
+    assert parse_point(json.dumps(data).encode()).observed_at == OBSERVED_AT
 
 
 @pytest.mark.parametrize(
@@ -244,6 +272,9 @@ def test_parse_point_reads_coordinates_and_context():
         telemetry(fields={"coordinates": {"latitude": True, "longitude": 0}}),
         telemetry(fields={"coordinates": {"latitude": "39", "longitude": 0}}),
         telemetry(fields={"coordinates": [39.7, -104.9]}),
+        telemetry(fields={"coordinates": {"latitude": 39.7, "longitude": float("nan")}}),
+        telemetry(version=3),
+        b"[]",
     ],
 )
 def test_parse_point_rejects_messages_without_valid_coordinates(data):
@@ -263,7 +294,9 @@ def test_membership_event_shape_and_attributes(lot_index):
     event = json.loads(data)
     assert event["event_id"] == str(event_id_for(point.telemetry_event_id, "v1"))
     assert event["telemetry_event_id"] == str(point.telemetry_event_id)
-    assert event["observed_at"] == 1_764_850_000_000
+    assert event["version"] == 2
+    assert event["observed_at"] == OBSERVED_AT
+    assert "source" not in event
     assert event["coordinates"] == {"latitude": 39.7415, "longitude": -104.9835}
     assert event["catalog_version"] == "v1"
     assert event["margin_feet"] == 300.0
@@ -273,7 +306,7 @@ def test_membership_event_shape_and_attributes(lot_index):
     assert event["near_fences"] == []
     assert attributes == {
         "event_type": EVENT_TYPE,
-        "schema_version": "1",
+        "schema_version": "2",
         "vehicle_id": str(point.vehicle_id),
         "vin": "1FTTEST",
         "catalog_version": "v1",

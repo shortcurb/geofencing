@@ -132,14 +132,13 @@ logged and skipped, and counted in `/health`, rather than blocking the rest.
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "event_id": "…",
   "telemetry_event_id": "…",
   "vehicle_id": "…",
   "vin": "1FT…",
   "observed_at": 1764850000000,
   "published_at": 1764850000450,
-  "source": {"device_id": "…", "observed_at": 1764850000000, "integration_id": "…", "integration_device_id": "…"},
   "coordinates": {"latitude": 39.7445, "longitude": -104.9890},
   "catalog_version": "3f1c…",
   "margin_feet": 300.0,
@@ -154,6 +153,9 @@ logged and skipped, and counted in `/health`, rather than blocking the rest.
 }
 ```
 
+* `observed_at` is when the coordinates were observed. Version 2 dropped
+  `source` (the device that reported them): version 2 telemetry carries no
+  devices. The calculator reads version 1 and version 2 telemetry.
 * An event is published even when `fences` is empty; that is how a consumer
   sees a vehicle leave its last fence.
 * "Is the vehicle in fence X" is answered by `fences` alone. `near_fences`
