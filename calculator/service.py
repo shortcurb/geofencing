@@ -1,8 +1,9 @@
 """Evaluate each telemetry message against the fence catalog and publish it.
 
-Pub/Sub delivers messages to `GeofenceCalculator.handle_message` on a single
-thread (see `CalculatorListener`): evaluation takes microseconds to a few
-milliseconds, and one thread keeps pyproj and Shapely objects unshared.
+Several Pub/Sub streams deliver messages to `GeofenceCalculator.handle_message`
+on a single thread (see `CalculatorListener`). Evaluation takes microseconds to
+a few milliseconds, so one thread is enough, and it must stay one: evaluating
+the same fences on two threads at once can crash the process.
 
 A message is acked only once its membership event is published, and nacked
 (redelivered) if publishing fails, so an outage of the output topic loses
@@ -45,6 +46,9 @@ PUBLISHED = "published"
 PUBLISH_FAILED = "publish_failed"
 ERRORS = "errors"
 OUTCOMES = (RECEIVED, INVALID, EVALUATED, IN_FENCES, PUBLISHED, PUBLISH_FAILED, ERRORS)
+
+# See CalculatorListener for why one stream is not enough.
+DEFAULT_STREAMS = 12
 
 CATALOG_VERSION_SQL = """
 SELECT md5(coalesce(
@@ -252,8 +256,28 @@ class GeofenceCalculator:
             self.report()
 
 
+class _SharedThreadScheduler(ThreadScheduler):
+    """Runs one stream's callbacks on an executor that other streams also use.
+
+    The base class shuts its executor down with its stream, which would stop
+    the other streams' callbacks too. `CalculatorListener` does it instead.
+    """
+
+    def shutdown(self, await_msg_callbacks: bool = False) -> list[Any]:
+        return []
+
+
 class CalculatorListener:
-    """Stream the calculator's subscription into `GeofenceCalculator`."""
+    """Stream the calculator's subscription into `GeofenceCalculator`.
+
+    The Pub/Sub client confirms receipt of each response with a blocking call
+    before it reads the next one. Pub/Sub can send one message per response (it
+    appears to for a large backlog), so one stream may handle only one message
+    per round trip: 30 a second at 30 ms. More callback threads do not help;
+    more streams do.
+
+    `max_messages` is the limit for all streams together.
+    """
 
     def __init__(
         self,
@@ -261,38 +285,54 @@ class CalculatorListener:
         subscription: str,
         calculator: GeofenceCalculator,
         *,
+        streams: int = DEFAULT_STREAMS,
         max_messages: int = 1000,
     ) -> None:
+        if streams < 1:
+            raise ValueError("streams must be at least 1")
         self.subscriber = subscriber
         self.subscription = subscription
         self.calculator = calculator
+        self.streams = streams
         self.max_messages = max_messages
-        self._future: StreamingPullFuture | None = None
+        self._executor: ThreadPoolExecutor | None = None
+        self._futures: list[StreamingPullFuture] = []
 
     @property
     def running(self) -> bool:
-        return self._future is not None and not self._future.done()
+        """Whether every stream is open; the client reopens dropped ones itself."""
+        return bool(self._futures) and not any(future.done() for future in self._futures)
 
     def start(self) -> None:
-        if self.running:
+        if self._futures:
             return
-        self._future = self.subscriber.subscribe(
-            self.subscription,
-            callback=self.calculator.handle_message,
-            flow_control=pubsub_v1.types.FlowControl(max_messages=self.max_messages),
-            scheduler=ThreadScheduler(
-                executor=ThreadPoolExecutor(
-                    max_workers=1, thread_name_prefix="geofence-calculator"
-                )
-            ),
+        # One worker for every stream: fences must not be evaluated in parallel.
+        self._executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="geofence-calculator"
         )
-        self._future.add_done_callback(_stream_finished)
-        log.info("Listening on %s", self.subscription)
+        flow_control = pubsub_v1.types.FlowControl(
+            max_messages=max(1, self.max_messages // self.streams)
+        )
+        for _ in range(self.streams):
+            future = self.subscriber.subscribe(
+                self.subscription,
+                callback=self.calculator.handle_message,
+                flow_control=flow_control,
+                scheduler=_SharedThreadScheduler(executor=self._executor),
+            )
+            future.add_done_callback(_stream_finished)
+            self._futures.append(future)
+        log.info("Listening on %s with %d streams", self.subscription, self.streams)
 
     async def stop(self) -> None:
-        future, self._future = self._future, None
-        if future is not None:
-            await asyncio.to_thread(_cancel_stream, future)
+        futures, self._futures = self._futures, []
+        executor, self._executor = self._executor, None
+        await asyncio.gather(
+            *(asyncio.to_thread(_cancel_stream, future) for future in futures)
+        )
+        if executor is not None:
+            # Messages not started yet are redelivered once their lease expires.
+            await asyncio.to_thread(executor.shutdown, cancel_futures=True)
 
 
 def _stream_finished(future: StreamingPullFuture) -> None:

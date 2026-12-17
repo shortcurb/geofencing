@@ -25,6 +25,7 @@ from tuvok_shared.database.database import Database
 from calculator.catalog import DEFAULT_MARGIN_FEET
 from calculator.metrics import CalculatorCollector
 from calculator.service import (
+    DEFAULT_STREAMS,
     OUTCOMES,
     CalculatorListener,
     CatalogStore,
@@ -49,6 +50,11 @@ TUVOK_GEOFENCE_TOPIC = os.getenv("TUVOK_GEOFENCE_TOPIC", "").strip()
 GEOFENCE_CALCULATOR_SUBSCRIPTION = os.getenv(
     "GEOFENCE_CALCULATOR_SUBSCRIPTION", "geofence-calculator"
 ).strip()
+# Parallel Pub/Sub streams. Each may handle only about 30 messages a second;
+# past about 12 they compete for the CPU and throughput falls.
+GEOFENCE_CALCULATOR_STREAMS = int(
+    os.getenv("GEOFENCE_CALCULATOR_STREAMS", str(DEFAULT_STREAMS))
+)
 # Fences within this many feet outside, and edge distances within this many
 # feet inside, are reported (for boundary jitter handling downstream).
 GEOFENCE_MARGIN_FEET = float(
@@ -72,6 +78,8 @@ def _require_settings() -> None:
         raise RuntimeError("TUVOK_GEOFENCE_TOPIC is required")
     if not GEOFENCE_CALCULATOR_SUBSCRIPTION:
         raise RuntimeError("GEOFENCE_CALCULATOR_SUBSCRIPTION must not be empty")
+    if GEOFENCE_CALCULATOR_STREAMS < 1:
+        raise RuntimeError("GEOFENCE_CALCULATOR_STREAMS must be at least 1")
     if not GEOFENCE_MARGIN_FEET > 0:
         raise RuntimeError("GEOFENCE_MARGIN_FEET must be positive")
 
@@ -125,7 +133,12 @@ async def lifespan(app: FastAPI):
         if created:
             log.info("Created Pub/Sub subscription %r", subscription)
 
-        listener = CalculatorListener(subscriber, subscription, calculator)
+        listener = CalculatorListener(
+            subscriber,
+            subscription,
+            calculator,
+            streams=GEOFENCE_CALCULATOR_STREAMS,
+        )
         app.state.catalog = catalog
         app.state.calculator = calculator
         app.state.listener = listener
