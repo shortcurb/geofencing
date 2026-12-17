@@ -94,6 +94,7 @@ GEOFENCE_CALCULATOR_SUBSCRIPTION=geofence-calculator-staging \
 | `GOOGLE_PROJECT_ID` | | Needed when topic/subscription names are bare IDs. |
 | `TELEMETRY_TOPIC` | `tuvok-telemetry` | |
 | `GEOFENCE_CALCULATOR_SUBSCRIPTION` | `geofence-calculator` | Created at startup, filtered to `attributes:has_coordinates`, 1-day retention. Use a different name per environment. |
+| `GEOFENCE_CALCULATOR_STREAMS` | `12` | Parallel Pub/Sub streams; see [Throughput](#throughput). |
 | `GEOFENCE_MARGIN_FEET` | `300` | Edge distances and near fences are reported within this margin. |
 | `GEOFENCE_CATALOG_REFRESH_SECONDS` | `30` | How often to check for added, edited or retired fences. |
 | `GEOFENCE_CATALOG_STALE_SECONDS` | `300` | Health reports `catalog_stale` after refreshes fail this long. |
@@ -127,6 +128,22 @@ logged and skipped, and counted in `/health`, rather than blocking the rest.
   point beyond the outer shape leaves the fence out; only points in the band
   between are measured. A fence narrower than twice the margin has no inner
   shape, so every point inside it reports its distance to the edge.
+
+### Throughput
+
+The Pub/Sub client confirms receipt of each response with a blocking call
+before it reads the next one. Pub/Sub can send as little as one message per
+response, as it appeared to for the December 2026 backlog, so a stream may handle
+only one message per round trip: about 30 a second at 30 ms. With a single
+stream the calculator fell a day behind while almost idle.
+
+It therefore reads through `GEOFENCE_CALCULATOR_STREAMS` streams. Against a
+simulated Pub/Sub with 30 ms calls and one message per response, 1, 8, 12 and
+16 streams handled 30, 238, 313 and 242 messages a second: past about 12, the
+streams compete for the CPU. Responses with several messages go faster.
+
+All streams share one evaluation thread. Do not add more: evaluating the same
+fences on two threads at once can crash the process.
 
 ### Membership events
 
@@ -183,7 +200,7 @@ a WARNING.
 
 `GET /health` returns `ok`, `catalog_stale` (catalog refreshes failing for
 `GEOFENCE_CATALOG_STALE_SECONDS`; the last good catalog stays in use), or
-`unavailable` with HTTP 503 when the Pub/Sub listener has stopped. It includes
+`unavailable` with HTTP 503 when any Pub/Sub stream has stopped. It includes
 the catalog version, fence and skipped-fence counts, load times, the last
 refresh error and message counts.
 

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import threading
 import uuid
 from concurrent.futures import Future
 from unittest.mock import MagicMock
@@ -16,6 +17,7 @@ from calculator.events import (
     parse_point,
 )
 from calculator.service import (
+    CalculatorListener,
     CatalogStore,
     GeofenceCalculator,
     health_status,
@@ -411,6 +413,81 @@ def test_unexpected_error_nacks(lot_index):
     message = FakeMessage(telemetry())
     calculator.handle_message(message)
     assert message.nacked and calculator.counts()["errors"] == 1
+
+
+class FakeSubscriber:
+    """Records each stream's settings; `deliver` runs a message through one."""
+
+    def __init__(self):
+        self.streams = []
+
+    def subscribe(self, subscription, callback, flow_control, scheduler):
+        future = Future()
+        self.streams.append((future, callback, flow_control, scheduler))
+        return future
+
+    def deliver(self, stream, message):
+        _, callback, _, scheduler = self.streams[stream]
+        scheduler.schedule(callback, message)
+
+
+class RecordingCalculator:
+    """Notes which thread handles each message, and any overlap."""
+
+    def __init__(self):
+        self.threads = set()
+        self.handled = threading.Semaphore(0)
+        self.overlapped = False
+        self._busy = threading.Lock()
+
+    def handle_message(self, message):
+        if not self._busy.acquire(blocking=False):
+            self.overlapped = True
+            return
+        try:
+            self.threads.add(threading.get_ident())
+            threading.Event().wait(0.002)
+        finally:
+            self._busy.release()
+            self.handled.release()
+
+
+def test_listener_streams_share_one_evaluation_thread():
+    subscriber, calculator = FakeSubscriber(), RecordingCalculator()
+    listener = CalculatorListener(
+        subscriber, "subscription", calculator, streams=4, max_messages=1000
+    )
+    assert not listener.running
+    listener.start()
+    listener.start()  # already started: no more streams
+    assert listener.running
+    assert len(subscriber.streams) == 4
+    # The limit is for all streams together.
+    assert {stream[2].max_messages for stream in subscriber.streams} == {250}
+
+    for number in range(20):
+        subscriber.deliver(number % 4, object())
+    for _ in range(20):
+        assert calculator.handled.acquire(timeout=5)
+    assert len(calculator.threads) == 1
+    assert not calculator.overlapped
+
+    # The client shuts a stream's scheduler down when that stream ends. The
+    # others must keep working, and the loss must show in /health.
+    subscriber.streams[0][3].shutdown()
+    subscriber.streams[0][0].set_exception(RuntimeError("stream ended"))
+    subscriber.deliver(1, object())
+    assert calculator.handled.acquire(timeout=5)
+    assert not listener.running
+
+    asyncio.run(listener.stop())
+    assert all(stream[0].done() for stream in subscriber.streams)
+    assert not listener.running
+
+
+def test_listener_needs_a_stream():
+    with pytest.raises(ValueError, match="streams"):
+        CalculatorListener(FakeSubscriber(), "subscription", None, streams=0)
 
 
 def test_report_warns_then_errors_on_publish_failures(lot_index, caplog):
